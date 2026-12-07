@@ -1,6 +1,6 @@
 module cosmossdk.io/log
 
-go 1.23.0
+go 1.26.11
 
 require (
 	github.com/bytedance/sonic v1.15.5

@@ -153,9 +153,13 @@ mocks: $(MOCKS_DIR)
 .PHONY: mocks
 
 
-vulncheck: $(BUILDDIR)/
+vulncheck-install: $(BUILDDIR)/
 	GOBIN=$(BUILDDIR) go install golang.org/x/vuln/cmd/govulncheck@latest
+
+vulncheck: vulncheck-install
 	$(BUILDDIR)/govulncheck ./...
+
+.PHONY: vulncheck vulncheck-install
 
 $(MOCKS_DIR):
 	mkdir -p $(MOCKS_DIR)
