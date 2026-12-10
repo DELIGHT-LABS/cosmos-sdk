@@ -924,11 +924,7 @@ func (app *BaseApp) runTx(ctx sdk.Context, mode sdk.ExecMode, txBytes []byte, tx
 
 	switch mode {
 	case execModeCheck:
-<<<<<<< HEAD
-		err = app.mempool.Insert(ctx, tx)
-=======
-		err = pool.Insert(ctx, tx, mempool.InsertOption{GasWanted: gasWanted})
->>>>>>> 70e5946 (feat(baseapp): replay historical block prefixes in isolation)
+		err = pool.Insert(ctx, tx)
 		if err != nil {
 			return gInfo, nil, anteEvents, err
 		}

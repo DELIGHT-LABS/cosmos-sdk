@@ -799,8 +799,6 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 	start := time.Now()
 	defer measureSince(goCtx, func() metric.Int64Histogram { return inst.InternalFinalizeTime }, start)
 
-	var events []abci.Event
-
 	if err := app.checkHalt(req.Height, req.Time); err != nil {
 		return nil, err
 	}
@@ -809,28 +807,7 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 		return nil, err
 	}
 
-<<<<<<< HEAD
-	// NOTE: Header populated here is intentionally partial; it omits Version, LastBlockID,
-	// LastCommitHash, DataHash, ValidatorsHash, ConsensusHash, LastResultsHash, and EvidenceHash.
-	// As a result, the HistoricalInfo headers stored by x/staking are unreliable and cannot reproduce
-	// the correct Header hash. Please use req.Hash instead.
-	header := cmtproto.Header{
-		ChainID:            app.chainID,
-		Height:             req.Height,
-		Time:               req.Time,
-		ProposerAddress:    req.ProposerAddress,
-		NextValidatorsHash: req.NextValidatorsHash,
-		AppHash:            app.LastCommitID().Hash,
-	}
-=======
-	// genesis transaction events cannot be returned by ResponseInitChain, so include
-	// them in the first block's response.
-	if req.Height == app.initialHeight {
-		events = append(events, app.genesisEvents...)
-	}
-
 	header := app.finalizeHeader(req, app.LastCommitID().Hash)
->>>>>>> 70e5946 (feat(baseapp): replay historical block prefixes in isolation)
 
 	// finalizeBlockState should be set on InitChain or ProcessProposal. If it is
 	// nil, it means we are replaying this block and we need to set the state here
@@ -850,7 +827,7 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 	if err != nil {
 		return nil, err
 	}
-	return app.finishFinalizeBlock(ctx, finalizeState, req, append(events, blockEvents...))
+	return app.finishFinalizeBlock(ctx, finalizeState, req, blockEvents)
 }
 
 func (app *BaseApp) startFinalizeBlock(ctx sdk.Context, finalizeState, checkState *state.State, header cmtproto.Header, req *abci.RequestFinalizeBlock) ([]abci.Event, error) {
@@ -917,14 +894,10 @@ func (app *BaseApp) startFinalizeBlock(ctx sdk.Context, finalizeState, checkStat
 	finalizeState.SetContext(
 		finalizeState.Context().
 			WithBlockGasMeter(gasMeter).
-<<<<<<< HEAD
-			WithTxCount(len(req.Txs)))
-=======
 			WithTxCount(len(req.Txs)),
 	)
 	return events, nil
 }
->>>>>>> 70e5946 (feat(baseapp): replay historical block prefixes in isolation)
 
 func (app *BaseApp) finishFinalizeBlock(ctx sdk.Context, finalizeState *state.State, req *abci.RequestFinalizeBlock, events []abci.Event) (*abci.ResponseFinalizeBlock, error) {
 	// Iterate over all raw transactions in the proposal and attempt to execute
