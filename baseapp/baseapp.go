@@ -171,7 +171,8 @@ type BaseApp struct {
 	disableBlockGasMeter bool
 
 	// Optional alternative tx runner, used for block-stm parallel transaction execution. If nil, default txRunner is used.
-	txRunner sdk.TxRunner
+	txRunner         sdk.TxRunner
+	txResultsHandler func([]*abci.ExecTxResult) ([]*abci.ExecTxResult, error)
 }
 
 // NewBaseApp returns a reference to an initialized BaseApp. It accepts a
@@ -628,7 +629,11 @@ func (app *BaseApp) getContextForTx(mode sdk.ExecMode, txBytes []byte, txIndex i
 	if modeState == nil {
 		panic(fmt.Sprintf("state is nil for mode %v", mode))
 	}
-	ctx := modeState.Context().
+	return app.txContext(modeState.Context(), mode, txBytes, txIndex)
+}
+
+func (app *BaseApp) txContext(ctx sdk.Context, mode sdk.ExecMode, txBytes []byte, txIndex int) sdk.Context {
+	ctx = ctx.
 		WithTxBytes(txBytes).
 		WithTxIndex(txIndex).
 		WithGasMeter(storetypes.NewInfiniteGasMeter())
@@ -658,10 +663,9 @@ func (app *BaseApp) cacheTxContext(ctx sdk.Context) (sdk.Context, storetypes.Cac
 	return ctx.WithMultiStore(msCache), msCache
 }
 
-func (app *BaseApp) preBlock(req *abci.RequestFinalizeBlock) ([]abci.Event, error) {
+func (app *BaseApp) preBlock(finalizeState *state.State, req *abci.RequestFinalizeBlock) ([]abci.Event, error) {
 	var events []abci.Event
 	if app.abciHandlers.PreBlocker != nil {
-		finalizeState := app.stateManager.GetState(execModeFinalize)
 		ctx := finalizeState.Context().WithEventManager(sdk.NewEventManager())
 		ctx, span := ctx.StartSpan(tracer, "preBlock")
 		defer span.End()
@@ -684,14 +688,13 @@ func (app *BaseApp) preBlock(req *abci.RequestFinalizeBlock) ([]abci.Event, erro
 	return events, nil
 }
 
-func (app *BaseApp) beginBlock(_ *abci.RequestFinalizeBlock) (sdk.BeginBlock, error) {
+func (app *BaseApp) beginBlock(ctx sdk.Context) (sdk.BeginBlock, error) {
 	var (
 		resp sdk.BeginBlock
 		err  error
 	)
 
 	if app.abciHandlers.BeginBlocker != nil {
-		ctx := app.stateManager.GetState(execModeFinalize).Context()
 		ctx, span := ctx.StartSpan(tracer, "beginBlock")
 		defer span.End()
 		resp, err = app.abciHandlers.BeginBlocker(ctx)
@@ -717,8 +720,6 @@ func (app *BaseApp) deliverTx(tx []byte, memTx sdk.Tx, txMultiStore storetypes.M
 	gInfo := sdk.GasInfo{}
 	resultStr := "successful"
 
-	var resp *abci.ExecTxResult
-
 	defer func() {
 		telemetry.IncrCounter(1, "tx", "count")                             //nolint:staticcheck // TODO: switch to OpenTelemetry
 		telemetry.IncrCounter(1, "tx", resultStr)                           //nolint:staticcheck // TODO: switch to OpenTelemetry
@@ -729,25 +730,28 @@ func (app *BaseApp) deliverTx(tx []byte, memTx sdk.Tx, txMultiStore storetypes.M
 	gInfo, result, anteEvents, err := app.RunTx(execModeFinalize, tx, memTx, txIndex, txMultiStore, incarnationCache)
 	if err != nil {
 		resultStr = "failed"
-		resp = sdkerrors.ResponseExecTxResultWithEvents(
+	}
+	return app.deliveryResult(gInfo, result, anteEvents, err)
+}
+
+func (app *BaseApp) deliveryResult(gInfo sdk.GasInfo, result *sdk.Result, anteEvents []abci.Event, err error) *abci.ExecTxResult {
+	if err != nil {
+		return sdkerrors.ResponseExecTxResultWithEvents(
 			err,
 			gInfo.GasWanted,
 			gInfo.GasUsed,
 			sdk.MarkEventsToIndex(anteEvents, app.indexEvents),
 			app.trace,
 		)
-		return resp
 	}
 
-	resp = &abci.ExecTxResult{
+	return &abci.ExecTxResult{
 		GasWanted: int64(gInfo.GasWanted),
 		GasUsed:   int64(gInfo.GasUsed),
 		Log:       result.Log,
 		Data:      result.Data,
 		Events:    sdk.MarkEventsToIndex(result.Events, app.indexEvents),
 	}
-
-	return resp
 }
 
 // endBlock is an application-defined function that is called after transactions
@@ -790,6 +794,10 @@ func (app *BaseApp) endBlock() (sdk.EndBlock, error) {
 // passing the decoded tx to runTX is optional, it will be decoded if the tx is nil
 func (app *BaseApp) RunTx(mode sdk.ExecMode, txBytes []byte, tx sdk.Tx, txIndex int, txMultiStore storetypes.MultiStore, incarnationCache map[string]any) (gInfo sdk.GasInfo, result *sdk.Result, anteEvents []abci.Event, err error) {
 	ctx := app.getContextForTx(mode, txBytes, txIndex)
+	return app.runTx(ctx, mode, txBytes, tx, txMultiStore, incarnationCache, app.mempool)
+}
+
+func (app *BaseApp) runTx(ctx sdk.Context, mode sdk.ExecMode, txBytes []byte, tx sdk.Tx, txMultiStore storetypes.MultiStore, incarnationCache map[string]any, pool mempool.Mempool) (gInfo sdk.GasInfo, result *sdk.Result, anteEvents []abci.Event, err error) {
 	ctx, span := ctx.StartSpan(tracer, "runTx")
 	defer span.End()
 
@@ -910,7 +918,7 @@ func (app *BaseApp) RunTx(mode sdk.ExecMode, txBytes []byte, tx sdk.Tx, txIndex 
 		if err != nil {
 			if mode == execModeReCheck {
 				// if the ante handler fails on recheck, we want to remove the tx from the mempool
-				errMempool := mempool.RemoveWithReason(ctx, app.mempool, tx, mempool.RemoveReason{
+				errMempool := mempool.RemoveWithReason(ctx, pool, tx, mempool.RemoveReason{
 					Caller: mempool.CallerRunTxRecheck,
 					Error:  err,
 				})
@@ -929,13 +937,13 @@ func (app *BaseApp) RunTx(mode sdk.ExecMode, txBytes []byte, tx sdk.Tx, txIndex 
 
 	switch mode {
 	case execModeCheck:
-		err = app.mempool.Insert(ctx, tx, mempool.InsertOption{GasWanted: gasWanted})
+		err = pool.Insert(ctx, tx, mempool.InsertOption{GasWanted: gasWanted})
 		if err != nil {
 			return gInfo, nil, anteEvents, err
 		}
 	case execModeFinalize:
 		reason := mempool.RemoveReason{Caller: mempool.CallerRunTxFinalize}
-		err = mempool.RemoveWithReason(ctx, app.mempool, tx, reason)
+		err = mempool.RemoveWithReason(ctx, pool, tx, reason)
 		if err != nil && !errors.Is(err, mempool.ErrTxNotFound) {
 			return gInfo, nil, anteEvents, fmt.Errorf("failed to remove tx from mempool: %w", err)
 		}
