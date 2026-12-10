@@ -776,6 +776,21 @@ func (app *BaseApp) VerifyVoteExtension(req *abci.RequestVerifyVoteExtension) (r
 	return resp, err
 }
 
+func (app *BaseApp) finalizeHeader(req *abci.RequestFinalizeBlock, parentHash []byte) cmtproto.Header {
+	// NOTE: Header populated here is intentionally partial; it omits Version, LastBlockID,
+	// LastCommitHash, DataHash, ValidatorsHash, ConsensusHash, LastResultsHash, and EvidenceHash.
+	// As a result, the HistoricalInfo headers stored by x/staking are unreliable and cannot reproduce
+	// the correct Header hash. Please use req.Hash instead.
+	return cmtproto.Header{
+		ChainID:            app.chainID,
+		Height:             req.Height,
+		Time:               req.Time,
+		ProposerAddress:    req.ProposerAddress,
+		NextValidatorsHash: req.NextValidatorsHash,
+		AppHash:            parentHash,
+	}
+}
+
 // internalFinalizeBlock executes the block, called by the Optimistic
 // Execution flow or by the FinalizeBlock ABCI method. The context received is
 // only used to handle early cancellation, for anything related to state app.stateManager.GetState(execModeFinalize).Context()
@@ -783,8 +798,6 @@ func (app *BaseApp) VerifyVoteExtension(req *abci.RequestVerifyVoteExtension) (r
 func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.RequestFinalizeBlock) (*abci.ResponseFinalizeBlock, error) {
 	start := time.Now()
 	defer measureSince(goCtx, func() metric.Int64Histogram { return inst.InternalFinalizeTime }, start)
-
-	var events []abci.Event
 
 	if err := app.checkHalt(req.Height, req.Time); err != nil {
 		return nil, err
@@ -794,18 +807,7 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 		return nil, err
 	}
 
-	// NOTE: Header populated here is intentionally partial; it omits Version, LastBlockID,
-	// LastCommitHash, DataHash, ValidatorsHash, ConsensusHash, LastResultsHash, and EvidenceHash.
-	// As a result, the HistoricalInfo headers stored by x/staking are unreliable and cannot reproduce
-	// the correct Header hash. Please use req.Hash instead.
-	header := cmtproto.Header{
-		ChainID:            app.chainID,
-		Height:             req.Height,
-		Time:               req.Time,
-		ProposerAddress:    req.ProposerAddress,
-		NextValidatorsHash: req.NextValidatorsHash,
-		AppHash:            app.LastCommitID().Hash,
-	}
+	header := app.finalizeHeader(req, app.LastCommitID().Hash)
 
 	// finalizeBlockState should be set on InitChain or ProcessProposal. If it is
 	// nil, it means we are replaying this block and we need to set the state here
@@ -821,6 +823,14 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 	ctx, span := ctx.StartSpan(tracer, "internalFinalizeBlock")
 	defer span.End()
 
+	blockEvents, err := app.startFinalizeBlock(ctx, finalizeState, app.stateManager.GetState(execModeCheck), header, req)
+	if err != nil {
+		return nil, err
+	}
+	return app.finishFinalizeBlock(ctx, finalizeState, req, blockEvents)
+}
+
+func (app *BaseApp) startFinalizeBlock(ctx sdk.Context, finalizeState, checkState *state.State, header cmtproto.Header, req *abci.RequestFinalizeBlock) ([]abci.Event, error) {
 	// Context is now updated with Header information.
 	finalizeState.SetContext(ctx.
 		WithBlockHeader(header).
@@ -830,7 +840,7 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 			Height:  req.Height,
 			Time:    req.Time,
 			Hash:    req.Hash,
-			AppHash: app.LastCommitID().Hash,
+			AppHash: header.AppHash,
 		}).
 		WithConsensusParams(app.GetConsensusParams(finalizeState.Context())).
 		WithVoteInfos(req.DecidedLastCommit.Votes).
@@ -846,23 +856,23 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 	gasMeter := app.getBlockGasMeter(finalizeState.Context())
 	finalizeState.SetContext(finalizeState.Context().WithBlockGasMeter(gasMeter))
 
-	if checkState := app.stateManager.GetState(execModeCheck); checkState != nil {
+	if checkState != nil {
 		checkState.SetContext(checkState.Context().
 			WithBlockGasMeter(gasMeter).
 			WithHeaderHash(req.Hash))
 	}
 
 	pbStart := time.Now()
-	preblockEvents, err := app.preBlock(req)
+	preblockEvents, err := app.preBlock(finalizeState, req)
 	measureSince(ctx, func() metric.Int64Histogram { return inst.PreBlockTime }, pbStart)
 	if err != nil {
 		return nil, err
 	}
 
-	events = append(events, preblockEvents...)
+	events := preblockEvents
 
 	bbStart := time.Now()
-	beginBlock, err := app.beginBlock(req)
+	beginBlock, err := app.beginBlock(finalizeState.Context())
 	measureSince(ctx, func() metric.Int64Histogram { return inst.BeginBlockTime }, bbStart)
 	if err != nil {
 		return nil, err
@@ -879,23 +889,32 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 
 	events = append(events, beginBlock.Events...)
 
-	// Reset the gas meter so that the AnteHandlers aren't required to
+	// Start transaction delivery with a fresh block gas meter.
 	gasMeter = app.getBlockGasMeter(finalizeState.Context())
 	finalizeState.SetContext(
 		finalizeState.Context().
 			WithBlockGasMeter(gasMeter).
-			WithTxCount(len(req.Txs)))
+			WithTxCount(len(req.Txs)),
+	)
+	return events, nil
+}
 
+func (app *BaseApp) finishFinalizeBlock(ctx sdk.Context, finalizeState *state.State, req *abci.RequestFinalizeBlock, events []abci.Event) (*abci.ResponseFinalizeBlock, error) {
 	// Iterate over all raw transactions in the proposal and attempt to execute
 	// them, gathering the execution results.
 	//
 	// NOTE: Not all raw transactions may adhere to the sdk.Tx interface, e.g.
 	// vote extensions, so skip those.
 	eweStart := time.Now()
-	txResults, err := app.executeTxsWithExecutor(ctx, finalizeState.MultiStore, req.Txs)
+	txResults, err := app.blockTxRunner().Run(ctx, finalizeState.MultiStore, req.Txs, app.deliverTx)
 	measureSince(ctx, func() metric.Int64Histogram { return inst.ExecuteWithExecutorTime }, eweStart)
 	if err != nil {
 		// usually due to canceled
+		return nil, err
+	}
+
+	txResults, err = app.processTxResults(txResults)
+	if err != nil {
 		return nil, err
 	}
 
@@ -944,14 +963,33 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 	}, nil
 }
 
-func (app *BaseApp) executeTxsWithExecutor(ctx context.Context, ms storetypes.MultiStore, txs [][]byte) ([]*abci.ExecTxResult, error) {
-	if app.txRunner == nil {
-		app.txRunner = txnrunner.NewDefaultRunner(
-			app.txDecoder,
-		)
+func (app *BaseApp) processTxResults(results []*abci.ExecTxResult) ([]*abci.ExecTxResult, error) {
+	if app.txResultsHandler == nil {
+		return results, nil
 	}
+	processed, err := app.txResultsHandler(results)
+	if err != nil {
+		return nil, err
+	}
+	if len(processed) != len(results) {
+		return nil, fmt.Errorf("tx results handler returned %d results for %d transactions", len(processed), len(results))
+	}
+	for i, result := range processed {
+		if result == nil {
+			return nil, fmt.Errorf("tx results handler returned nil for transaction %d", i)
+		}
+	}
+	return processed, nil
+}
 
-	return app.txRunner.Run(ctx, ms, txs, app.deliverTx)
+// Preserve the decoder selected on first delivery.
+func (app *BaseApp) blockTxRunner() sdk.TxRunner {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if app.txRunner == nil {
+		app.txRunner = txnrunner.NewDefaultRunner(app.txDecoder)
+	}
+	return app.txRunner
 }
 
 // FinalizeBlock will execute the block proposal provided by RequestFinalizeBlock.

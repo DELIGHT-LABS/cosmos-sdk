@@ -46,6 +46,8 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### FEATURES
 
+* (baseapp) [#23](https://github.com/DELIGHT-LABS/cosmos-sdk/pull/23) Add `ReplayBlockPrefix` for isolated delivery of historical block transactions through a selected index.
+
 ### STATE-BREAKING
 
 ### API-BREAKING

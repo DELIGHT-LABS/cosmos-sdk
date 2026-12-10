@@ -110,6 +110,20 @@ func (e STMRunner) Run(ctx context.Context, ms storetypes.MultiStore, txs [][]by
 	return results, nil
 }
 
+// RunSequential delivers a historical prefix once, in block order. Like Run,
+// it leaves undecodable bytes to delivery and gives each tx its own incarnation
+// cache. The caller supplies the isolated multistore through the tx context.
+func (e STMRunner) RunSequential(ctx context.Context, _ storetypes.MultiStore, txs [][]byte, deliver sdk.DeliverTxFunc) ([]*abci.ExecTxResult, error) {
+	results := make([]*abci.ExecTxResult, 0, len(txs))
+	for i, raw := range txs {
+		results = append(results, deliver(raw, nil, nil, i, make(map[string]any)))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
+}
+
 // preEstimates returns a static estimation of the written keys for each transaction.
 // NOTE: make sure it sync with the latest sdk logic when sdk upgrade.
 func preEstimates(txs [][]byte, workers, authStore, bankStore int, coinDenom string, txDecoder sdk.TxDecoder) ([]sdk.Tx, []MultiLocations) {
