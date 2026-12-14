@@ -23,12 +23,12 @@ HTTPS_GIT := https://github.com/cosmos/cosmos-sdk.git
 DOCKER := $(shell which docker)
 PROJECT_NAME = $(shell git remote get-url origin | xargs basename -s .git)
 
-# Required for scripts (e.g. build-v53.sh)
+# Required for shell scripts
 SH := $(shell command -v sh 2>/dev/null || true)
 ifeq ($(SH),)
 $(error sh not found. Required for build-v53 and other scripts. Install a POSIX shell.)
 endif
-# build-v53.sh uses bash-specific features (BASH_SOURCE, local)
+# build-simd-from-tag.sh requires Bash.
 BASH := $(shell command -v bash 2>/dev/null || true)
 ifeq ($(BASH),)
 $(error bash not found. Required for build-v53. Install bash.)
@@ -559,9 +559,10 @@ test-system: test-sdk-system
 
 .PHONY: test-system test-sdk-system build-system-test-current
 
-# build-v53 fetches the v0.53 simd binary for system tests from the v0.53 nightlies channel.
+# Build the legacy simd for the v0.53 to v0.54 upgrade system test.
 # Skips if $(BUILDDIR)/simdv53 exists (e.g. local dev reuse).
+V053_TAG ?= v0.53.9
 build-v53:
-	@if [ -f $(BUILDDIR)/simdv53 ]; then echo "build/simdv53 exists, skipping"; else \
-		BUILDDIR=$(BUILDDIR) bash scripts/build-v53.sh; fi
+	@if [ -f "$(BUILDDIR)/simdv53" ]; then echo "build/simdv53 exists, skipping"; else \
+		bash scripts/build-simd-from-tag.sh "$(V053_TAG)" "$(BUILDDIR)/simdv53"; fi
 .PHONY: build-v53
