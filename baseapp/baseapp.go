@@ -171,7 +171,8 @@ type BaseApp struct {
 	disableBlockGasMeter bool
 
 	// Optional alternative tx runner, used for block-stm parallel transaction execution. If nil, default txRunner is used.
-	txRunner sdk.TxRunner
+	txRunner         sdk.TxRunner
+	txResultsHandler func([]*abci.ExecTxResult) ([]*abci.ExecTxResult, error)
 }
 
 // NewBaseApp returns a reference to an initialized BaseApp. It accepts a
