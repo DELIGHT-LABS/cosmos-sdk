@@ -57,6 +57,7 @@ type Context struct {
 	recheckTx            bool // if recheckTx == true, then checkTx must also be true
 	sigverifyTx          bool // when run simulation, because the private key corresponding to the account in the genesis.json randomly generated, we must skip the sigverify.
 	execMode             ExecMode
+	replay               bool
 	minGasPrice          DecCoins
 	consParams           cmtproto.ConsensusParams
 	eventManager         *EventManager
@@ -115,6 +116,10 @@ func (c Context) TxCount() int                                  { return c.txCou
 func (c Context) BlockGasUsed() uint64                          { return c.blockGasUsed }
 func (c Context) IncarnationCache() map[string]any              { return c.incarnationCache }
 func (c Context) BlockGasWanted() uint64                        { return c.blockGasWanted }
+
+// IsReplay reports whether the context is executing a historical block prefix
+// via ReplayBlockPrefix. It returns false during normal delivery and CometBFT recovery.
+func (c Context) IsReplay() bool { return c.replay }
 
 // BlockHeader returns the header by value.
 func (c Context) BlockHeader() cmtproto.Header {
@@ -294,6 +299,13 @@ func (c Context) WithIsSigverifyTx(isSigverifyTx bool) Context {
 // WithExecMode returns a Context with an updated ExecMode.
 func (c Context) WithExecMode(m ExecMode) Context {
 	c.execMode = m
+	return c
+}
+
+// WithReplay returns a copy with the historical replay marker set to replay.
+// The marker defaults to false and does not change the execution mode.
+func (c Context) WithReplay(replay bool) Context {
+	c.replay = replay
 	return c
 }
 

@@ -30,6 +30,15 @@ func TestContextTestSuite(t *testing.T) {
 	suite.Run(t, new(contextTestSuite))
 }
 
+func (s *contextTestSuite) TestReplayMarker() {
+	live := types.Context{}.WithExecMode(types.ExecModeFinalize)
+	replay := live.WithReplay(true)
+	s.False(live.IsReplay())
+	s.False(replay.WithReplay(false).IsReplay())
+	s.True(replay.IsReplay())
+	s.Equal(types.ExecModeFinalize, replay.ExecMode())
+}
+
 func (s *contextTestSuite) TestCacheContext() {
 	key := storetypes.NewKVStoreKey(s.T().Name() + "_TestCacheContext")
 	k1 := []byte("hello")
