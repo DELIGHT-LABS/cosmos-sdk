@@ -895,6 +895,11 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 		return nil, err
 	}
 
+	txResults, err = app.processTxResults(txResults)
+	if err != nil {
+		return nil, err
+	}
+
 	var (
 		blockGasUsed   uint64
 		blockGasWanted uint64
@@ -997,6 +1002,25 @@ func (app *BaseApp) startFinalizeBlock(ctx sdk.Context, finalizeState, checkStat
 			WithTxCount(len(req.Txs)),
 	)
 	return append(events, beginBlock.Events...), nil
+}
+
+func (app *BaseApp) processTxResults(results []*abci.ExecTxResult) ([]*abci.ExecTxResult, error) {
+	if app.txResultsHandler == nil {
+		return results, nil
+	}
+	processed, err := app.txResultsHandler(results)
+	if err != nil {
+		return nil, err
+	}
+	if len(processed) != len(results) {
+		return nil, fmt.Errorf("tx results handler returned %d results for %d transactions", len(processed), len(results))
+	}
+	for i, result := range processed {
+		if result == nil {
+			return nil, fmt.Errorf("tx results handler returned nil for transaction %d", i)
+		}
+	}
+	return processed, nil
 }
 
 // Preserve the decoder selected on first delivery.
