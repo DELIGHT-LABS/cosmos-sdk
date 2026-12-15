@@ -62,6 +62,9 @@ func (k msgServer) WithdrawDelegatorReward(ctx context.Context, msg *types.MsgWi
 	}
 
 	defer func() {
+		if sdk.UnwrapSDKContext(ctx).IsReplay() {
+			return
+		}
 		for _, a := range amount {
 			if a.Amount.IsInt64() {
 				telemetry.SetGaugeWithLabels( //nolint:staticcheck // TODO: switch to OpenTelemetry
@@ -88,6 +91,9 @@ func (k msgServer) WithdrawValidatorCommission(ctx context.Context, msg *types.M
 	}
 
 	defer func() {
+		if sdk.UnwrapSDKContext(ctx).IsReplay() {
+			return
+		}
 		for _, a := range amount {
 			if a.Amount.IsInt64() {
 				telemetry.SetGaugeWithLabels( //nolint:staticcheck // TODO: switch to OpenTelemetry
