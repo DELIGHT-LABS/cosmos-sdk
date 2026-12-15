@@ -943,14 +943,18 @@ func (app *BaseApp) startFinalizeBlock(ctx sdk.Context, finalizeState, checkStat
 
 	pbStart := time.Now()
 	events, err := app.preBlock(finalizeState, req)
-	measureSince(ctx, func() metric.Int64Histogram { return inst.PreBlockTime }, pbStart)
+	if !finalizeState.Context().IsReplay() {
+		measureSince(ctx, func() metric.Int64Histogram { return inst.PreBlockTime }, pbStart)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	bbStart := time.Now()
 	beginBlock, err := app.beginBlock(finalizeState.Context())
-	measureSince(ctx, func() metric.Int64Histogram { return inst.BeginBlockTime }, bbStart)
+	if !finalizeState.Context().IsReplay() {
+		measureSince(ctx, func() metric.Int64Histogram { return inst.BeginBlockTime }, bbStart)
+	}
 	if err != nil {
 		return nil, err
 	}

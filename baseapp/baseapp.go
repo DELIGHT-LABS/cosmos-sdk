@@ -995,7 +995,7 @@ func (app *BaseApp) runTx(ctx sdk.Context, mode sdk.ExecMode, txBytes []byte, tx
 
 			msCache.Write()
 
-			if inst != nil {
+			if inst != nil && !ctx.IsReplay() {
 				inst.TxCount.Add(ctx, 1)
 			}
 		}
