@@ -809,28 +809,7 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 		return nil, err
 	}
 
-<<<<<<< HEAD
-	// NOTE: Header populated here is intentionally partial; it omits Version, LastBlockID,
-	// LastCommitHash, DataHash, ValidatorsHash, ConsensusHash, LastResultsHash, and EvidenceHash.
-	// As a result, the HistoricalInfo headers stored by x/staking are unreliable and cannot reproduce
-	// the correct Header hash. Please use req.Hash instead.
-	header := cmtproto.Header{
-		ChainID:            app.chainID,
-		Height:             req.Height,
-		Time:               req.Time,
-		ProposerAddress:    req.ProposerAddress,
-		NextValidatorsHash: req.NextValidatorsHash,
-		AppHash:            app.LastCommitID().Hash,
-	}
-=======
-	// genesis transaction events cannot be returned by ResponseInitChain, so include
-	// them in the first block's response.
-	if req.Height == app.initialHeight {
-		events = append(events, app.genesisEvents...)
-	}
-
 	header := app.finalizeHeader(req, app.LastCommitID().Hash)
->>>>>>> b762431 (refactor(baseapp): share block and transaction delivery logic)
 
 	// finalizeBlockState should be set on InitChain or ProcessProposal. If it is
 	// nil, it means we are replaying this block and we need to set the state here
@@ -850,37 +829,7 @@ func (app *BaseApp) internalFinalizeBlock(goCtx context.Context, req *abci.Reque
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< HEAD
-
-	events = append(events, preblockEvents...)
-
-	bbStart := time.Now()
-	beginBlock, err := app.beginBlock(req)
-	measureSince(ctx, func() metric.Int64Histogram { return inst.BeginBlockTime }, bbStart)
-	if err != nil {
-		return nil, err
-	}
-
-	// First check for an abort signal after beginBlock, as it's the first place
-	// we spend any significant amount of time.
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-		// continue
-	}
-
-	events = append(events, beginBlock.Events...)
-
-	// Reset the gas meter so that the AnteHandlers aren't required to
-	gasMeter = app.getBlockGasMeter(finalizeState.Context())
-	finalizeState.SetContext(
-		finalizeState.Context().
-			WithBlockGasMeter(gasMeter).
-			WithTxCount(len(req.Txs)))
-=======
 	events = append(events, blockEvents...)
->>>>>>> b762431 (refactor(baseapp): share block and transaction delivery logic)
 
 	// Iterate over all raw transactions in the proposal and attempt to execute
 	// them, gathering the execution results.
