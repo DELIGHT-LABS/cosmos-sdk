@@ -14,7 +14,10 @@ import (
 // BeginBlocker iterates through and handles any newly discovered evidence of
 // misbehavior submitted by CometBFT. Currently, only equivocation is handled.
 func (k Keeper) BeginBlocker(ctx context.Context) error {
-	defer telemetry.ModuleMeasureSince(types.ModuleName, telemetry.Now(), telemetry.MetricKeyBeginBlocker) //nolint:staticcheck // TODO: switch to OpenTelemetry
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	if !sdkCtx.IsReplay() {
+		defer telemetry.ModuleMeasureSince(types.ModuleName, telemetry.Now(), telemetry.MetricKeyBeginBlocker) //nolint:staticcheck // TODO: switch to OpenTelemetry
+	}
 
 	bi := k.cometInfo.GetCometBlockInfo(ctx)
 	if bi == nil {
@@ -24,7 +27,6 @@ func (k Keeper) BeginBlocker(ctx context.Context) error {
 	}
 
 	evidences := bi.GetEvidence()
-	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	for i := 0; i < evidences.Len(); i++ {
 		switch evidences.Get(i).Type() {
 		// It's still ongoing discussion how should we treat and slash attacks with

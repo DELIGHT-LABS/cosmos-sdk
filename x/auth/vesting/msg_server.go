@@ -77,6 +77,9 @@ func (s msgServer) CreateVestingAccount(goCtx context.Context, msg *types.MsgCre
 	s.SetAccount(ctx, vestingAccount)
 
 	defer func() {
+		if ctx.IsReplay() {
+			return
+		}
 		telemetry.IncrCounter(1, "new", "account") //nolint:staticcheck // TODO: switch to OpenTelemetry
 
 		for _, a := range msg.Amount {
@@ -135,6 +138,9 @@ func (s msgServer) CreatePermanentLockedAccount(goCtx context.Context, msg *type
 	s.SetAccount(ctx, vestingAccount)
 
 	defer func() {
+		if ctx.IsReplay() {
+			return
+		}
 		telemetry.IncrCounter(1, "new", "account") //nolint:staticcheck // TODO: switch to OpenTelemetry
 
 		for _, a := range msg.Amount {
@@ -206,6 +212,9 @@ func (s msgServer) CreatePeriodicVestingAccount(goCtx context.Context, msg *type
 	s.SetAccount(ctx, vestingAccount)
 
 	defer func() {
+		if ctx.IsReplay() {
+			return
+		}
 		telemetry.IncrCounter(1, "new", "account") //nolint:staticcheck // TODO: switch to OpenTelemetry
 
 		for _, a := range totalCoins {

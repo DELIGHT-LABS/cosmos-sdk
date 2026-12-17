@@ -130,6 +130,84 @@ func setupTest(t *testing.T, height int64, skip map[int64]bool) *TestSuite {
 	return &s
 }
 
+func TestReplayPreBlockUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler bool
+		skip    bool
+	}{
+		{name: "missing handler"},
+		{name: "registered handler", handler: true},
+		{name: "skipped", handler: true, skip: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setupTest(t, 10, map[int64]bool{11: tc.skip})
+			s.baseApp.SetProtocolVersion(42)
+			path, err := s.keeper.GetUpgradeInfoPath()
+			require.NoError(t, err)
+			plan := types.Plan{Name: "future", Height: 11}
+			if tc.handler {
+				s.keeper.SetUpgradeHandler(plan.Name, func(_ context.Context, _ types.Plan, vm module.VersionMap) (module.VersionMap, error) {
+					t.Fatal("replay ran a migration")
+					return vm, nil
+				})
+			}
+			require.NoError(t, s.keeper.ScheduleUpgrade(s.ctx, plan))
+			replay, _ := s.ctx.WithReplay(true).CacheContext()
+			// The live binary may already contain the future upgrade handler.
+			_, err = s.preModule.PreBlock(replay)
+			require.NoError(t, err)
+			require.False(t, s.keeper.DowngradeVerified())
+			replay = replay.WithHeaderInfo(header.Info{Height: plan.Height})
+			resp, err := s.preModule.PreBlock(replay)
+			if tc.skip {
+				require.NoError(t, err)
+				require.False(t, resp.IsConsensusParamsChanged())
+				s.VerifyCleared(t, replay)
+			} else {
+				require.ErrorContains(t, err, `historical replay does not support upgrade "future" at height 11`)
+				require.Nil(t, resp)
+				got, err := s.keeper.GetUpgradePlan(replay)
+				require.NoError(t, err)
+				require.Equal(t, plan, got)
+			}
+			if tc.handler {
+				require.ErrorContains(t, s.keeper.ApplyUpgrade(replay, plan), "during historical replay")
+			}
+			s.VerifyNotDone(t, replay, plan.Name)
+			require.False(t, s.keeper.DowngradeVerified())
+			require.EqualValues(t, 42, s.baseApp.AppVersion())
+			require.NoFileExists(t, path)
+			got, err := s.keeper.GetUpgradePlan(s.ctx)
+			require.NoError(t, err)
+			require.Equal(t, plan, got)
+		})
+	}
+}
+
+func TestReplayPreBlockConcurrentVerification(t *testing.T) {
+	s := setupTest(t, 10, nil)
+	// CacheContext shares the parent's gas meter; real replay has its own.
+	replay, _ := s.ctx.WithReplay(true).WithGasMeter(storetypes.NewInfiniteGasMeter()).CacheContext()
+	_, err := s.preModule.PreBlock(replay)
+	require.NoError(t, err)
+	require.False(t, s.keeper.DowngradeVerified())
+	live, _ := s.ctx.CacheContext()
+	t.Run("concurrent", func(t *testing.T) {
+		t.Run("live", func(t *testing.T) {
+			t.Parallel()
+			_, err := s.preModule.PreBlock(live)
+			require.NoError(t, err)
+		})
+		t.Run("replay", func(t *testing.T) {
+			t.Parallel()
+			_, err := s.preModule.PreBlock(replay)
+			require.NoError(t, err)
+		})
+	})
+	require.True(t, s.keeper.DowngradeVerified())
+}
+
 func TestRequireFutureBlock(t *testing.T) {
 	s := setupTest(t, 10, map[int64]bool{})
 	err := s.keeper.ScheduleUpgrade(s.ctx, types.Plan{Name: "test", Height: s.ctx.HeaderInfo().Height - 1})

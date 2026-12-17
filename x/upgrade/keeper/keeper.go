@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/hashicorp/go-metrics"
 
@@ -43,9 +44,11 @@ type Keeper struct {
 	cdc                codec.BinaryCodec               // App-wide binary codec
 	upgradeHandlers    map[string]types.UpgradeHandler // map of plan name to upgrade handler
 	versionSetter      xp.ProtocolVersionSetter        // implements setting the protocol version field on BaseApp
-	downgradeVerified  bool                            // tells if we've already sanity checked that this binary version isn't being used against an old state.
 	authority          string                          // the address capable of executing and canceling an upgrade. Usually the gov module account
 	initVersionMap     module.VersionMap               // the module version map at init genesis
+
+	// Value receivers must not copy the flag while live verification updates it.
+	downgradeVerified *atomic.Bool
 }
 
 // NewKeeper constructs an upgrade Keeper which requires the following arguments:
@@ -63,6 +66,7 @@ func NewKeeper(skipUpgradeHeights map[int64]bool, storeService corestore.KVStore
 		cdc:                cdc,
 		upgradeHandlers:    map[string]types.UpgradeHandler{},
 		versionSetter:      vs,
+		downgradeVerified:  new(atomic.Bool),
 		authority:          authority,
 	}
 
@@ -274,7 +278,9 @@ func (k Keeper) ScheduleUpgrade(ctx context.Context, plan types.Plan) error {
 		return err
 	}
 
-	telemetry.SetGaugeWithLabels([]string{"server", "info"}, 1, []metrics.Label{telemetry.NewLabel("upgrade_height", strconv.FormatInt(plan.Height, 10))}) //nolint:staticcheck // TODO: switch to OpenTelemetry
+	if !sdkCtx.IsReplay() {
+		telemetry.SetGaugeWithLabels([]string{"server", "info"}, 1, []metrics.Label{telemetry.NewLabel("upgrade_height", strconv.FormatInt(plan.Height, 10))}) //nolint:staticcheck // TODO: switch to OpenTelemetry
+	}
 
 	return nil
 }
@@ -454,6 +460,10 @@ func (k Keeper) HasHandler(name string) bool {
 
 // ApplyUpgrade will execute the handler associated with the Plan and mark the plan as done.
 func (k Keeper) ApplyUpgrade(ctx context.Context, plan types.Plan) error {
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	if sdkCtx.IsReplay() {
+		return fmt.Errorf("cannot apply upgrade %q during historical replay", plan.Name)
+	}
 	handler := k.upgradeHandlers[plan.Name]
 	if handler == nil {
 		return fmt.Errorf("ApplyUpgrade should never be called without first checking HasHandler")
@@ -465,7 +475,6 @@ func (k Keeper) ApplyUpgrade(ctx context.Context, plan types.Plan) error {
 	}
 
 	// Enable verbose mode logging, if possible
-	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	logger := sdkCtx.Logger()
 	if verboseLogger, ok := logger.(log.VerboseModeLogger); ok {
 		verboseLogger.SetVerboseMode(true)
@@ -593,10 +602,10 @@ func (k Keeper) ReadUpgradeInfoFromDisk() (types.Plan, error) {
 
 // SetDowngradeVerified updates downgradeVerified.
 func (k *Keeper) SetDowngradeVerified(v bool) {
-	k.downgradeVerified = v
+	k.downgradeVerified.Store(v)
 }
 
 // DowngradeVerified returns downgradeVerified.
 func (k Keeper) DowngradeVerified() bool {
-	return k.downgradeVerified
+	return k.downgradeVerified.Load()
 }
