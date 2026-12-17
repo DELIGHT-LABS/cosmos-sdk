@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	abci "github.com/cometbft/cometbft/abci/types"
 	dbm "github.com/cosmos/cosmos-db"
 
 	"github.com/cosmos/cosmos-sdk/baseapp/oe"
@@ -152,6 +153,15 @@ func (app *BaseApp) SetBlockSTMTxRunner(txRunner sdk.TxRunner) {
 	guardParallelGasMeter(txRunner, app.disableBlockGasMeter,
 		"Cannot configure parallel execution while block gas meter is enabled")
 	app.txRunner = txRunner
+}
+
+// SetTxResultsHandler installs optional result post-processing for both live delivery
+// and historical replay. Configure it during app construction instead of wrapping
+// the executor. The handler must be concurrency-safe, preserve transaction order,
+// and return one non-nil result per input. Results for a prefix must not depend
+// on later transactions. A nil handler leaves the executor's results unchanged.
+func (app *BaseApp) SetTxResultsHandler(handler func([]*abci.ExecTxResult) ([]*abci.ExecTxResult, error)) {
+	app.txResultsHandler = handler
 }
 
 // EnableBlockGasMeter enables the block gas meter.

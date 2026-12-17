@@ -25,15 +25,30 @@ import (
 //
 // Note: The MetricKey will change to MetricKeyPreBlocker in v0.54.0.
 func PreBlocker(ctx context.Context, k *keeper.Keeper) (appmodule.ResponsePreBlock, error) {
-	defer telemetry.ModuleMeasureSince(types.ModuleName, telemetry.Now(), telemetry.MetricKeyPreBlocker) //nolint:staticcheck // TODO: switch to OpenTelemetry
-
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	if !sdkCtx.IsReplay() {
+		defer telemetry.ModuleMeasureSince(types.ModuleName, telemetry.Now(), telemetry.MetricKeyPreBlocker) //nolint:staticcheck // TODO: switch to OpenTelemetry
+	}
 	blockHeight := sdkCtx.HeaderInfo().Height
 	plan, err := k.GetUpgradePlan(ctx)
 	if err != nil && !errors.Is(err, types.ErrNoUpgradePlanFound) {
 		return nil, err
 	}
 	found := err == nil
+
+	// Binary compatibility checks are for the live node, not historical state.
+	// Only an explicitly skipped upgrade can be reproduced without migrations.
+	if sdkCtx.IsReplay() {
+		if found && plan.ShouldExecute(blockHeight) {
+			if !k.IsSkipHeight(blockHeight) {
+				return nil, fmt.Errorf("historical replay does not support upgrade %q at height %d", plan.Name, blockHeight)
+			}
+			if err := k.ClearUpgradePlan(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return &sdk.ResponsePreBlock{}, nil
+	}
 
 	if !k.DowngradeVerified() {
 		k.SetDowngradeVerified(true)

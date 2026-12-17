@@ -67,6 +67,9 @@ func (k msgServer) Send(goCtx context.Context, msg *types.MsgSend) (*types.MsgSe
 	}
 
 	defer func() {
+		if ctx.IsReplay() {
+			return
+		}
 		for _, a := range msg.Amount {
 			if a.Amount.IsInt64() {
 				telemetry.SetGaugeWithLabels( //nolint:staticcheck // TODO: switch to OpenTelemetry

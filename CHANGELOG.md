@@ -46,6 +46,8 @@ Ref: https://keepachangelog.com/en/1.0.0/
 
 ### FEATURES
 
+* (baseapp) [#28](https://github.com/DELIGHT-LABS/cosmos-sdk/pull/28) Add `ReplayBlockPrefix` for isolated delivery of historical block transactions through a selected index. `sdk.Context.IsReplay()` marks replay execution, and `x/upgrade` rejects due upgrades unless explicitly skipped.
+
 ### STATE-BREAKING
 
 ### API-BREAKING
